@@ -1,6 +1,5 @@
 package com.example.gymmanagement
 
-import java.io.Serializable
 data class GymMember(
     val fullName: String,
     val age: Int,
@@ -9,16 +8,19 @@ data class GymMember(
     val category: String,
     val discountPercent: Int,
     val totalPrice: Double,
-
     val trainer: String = "Не назначен",
-    val branch: String = "Не выбран"
-) : Serializable
+    val branch: String = "Не выбран",
+
+    val id: Long = 0, // ID из базы SQLite
+    val trainerId: Long? = null // Ссылка на тренера в дб
+)
+
 
 sealed class RegistrationResult {
     data class Success(val member: GymMember, val formattedCard: String) : RegistrationResult()
     data class Error(val errorMessage: String) : RegistrationResult()
 }
-    class GymRegistrationService {
+class GymRegistrationService {
 
         companion object {
             const val PRICE_PER_MONTH = 2500.0
@@ -94,6 +96,6 @@ sealed class RegistrationResult {
 
             return RegistrationResult.Success(member, card)
         }
-    }
+}
 
 

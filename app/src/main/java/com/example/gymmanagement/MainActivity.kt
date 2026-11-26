@@ -12,34 +12,49 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.example.gymmanagement.db.*
 import com.google.android.material.bottomnavigation.BottomNavigationView
-// mainactiv
+
 class MainActivity : AppCompatActivity() {
 
     private val registrationService = GymRegistrationService()
     private val memberList = mutableListOf<GymMember>()
     private lateinit var adapter: GymMemberAdapter
+    private lateinit var db: AppDatabase
 
-
-    private lateinit var storageManager: GymStorageManager
-    // данные из других окон (Лаб 4)
-    private var assignedTrainer: String = "Не назначен"
+    private var currentTrainerId: Long? = null
+    private var assignedTrainerName: String = "Не назначен"
     private var selectedBranch: String = "Не выбран"
 
-    // приемник тренера (Лаб 4)
+    // Приёмник тренера (Лаба 4)
     private val trainerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val name = result.data?.getStringExtra("EXTRA_TRAINER_NAME") ?: ""
             val spec = result.data?.getStringExtra("EXTRA_TRAINER_SPEC") ?: ""
-            assignedTrainer = "$name ($spec)"
-            Toast.makeText(this, "Выбран тренер: $assignedTrainer", Toast.LENGTH_SHORT).show()
+
+            // Сохраняем тренера в таблицу trainers в Room (Create / Read)
+            var trainer = db.trainerDao().findByName(name)
+            if (trainer == null) {
+                val newId = db.trainerDao().insert(
+                    TrainerEntity(
+                        name = name,
+                        specialization = spec
+                    )
+                )
+                currentTrainerId = newId
+            } else {
+                currentTrainerId = trainer.id
+            }
+
+            assignedTrainerName = "$name ($spec)"
+            Toast.makeText(this, "Выбран тренер: $assignedTrainerName (id: $currentTrainerId)", Toast.LENGTH_SHORT).show()
         }
         findViewById<BottomNavigationView>(R.id.bottomNavigation).selectedItemId = R.id.nav_member
     }
 
-    // приемник филиала (Лаб 4)
+    // Приёмник филиала (Лаба 4)
     private val branchLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -54,50 +69,49 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        // init менеджер local хранилищ
-        storageManager = GymStorageManager(this)
-        // S4: Загрузка данных из внутреннего CSV-файла (или первичная инициализация)
-        loadDataFromInternalStorage()
+        // Инициализация базы данных Room (M1)
+        db = AppDatabase.getDatabase(this)
 
-        val rvMembers = findViewById<RecyclerView>(R.id.rvMembers) //recycler
+        // Загрузка клиентов из SQLite через связь двух таблиц
+        loadMembersFromDatabase()
+
+        val rvMembers = findViewById<RecyclerView>(R.id.rvMembers)
         val btnAddMember = findViewById<Button>(R.id.btnAddMember)
         val btnStorage = findViewById<Button>(R.id.btnStorage)
         val bottomNav = findViewById<BottomNavigationView>(R.id.bottomNavigation)
 
-        // init адаптер с обработкой U2 (Редактировать) и D2 (Удалить)
+        // Настройка адаптера: U2 (Редактировать) и D2 (Удалить)
         adapter = GymMemberAdapter(
             members = memberList,
             onEditClick = { position, member ->
-                // U2: Редактирование через контекстное меню
+                // U2: Редактирование записи в SQLite
                 showMemberDialog(memberToEdit = member, position = position)
             },
             onDeleteClick = { position, member ->
-                // D2: Удаление через контекстное меню
+                // D2: Удаление из SQLite (Delete)
+                db.memberDao().deleteById(member.id)
                 memberList.removeAt(position)
-                adapter.notifyItemRemoved(position) // с анимацией удаляет
-
-                storageManager.saveMembersToInternalCsv(memberList)
-
-                Toast.makeText(this, "Клиент ${member.fullName} удалён", Toast.LENGTH_SHORT).show()
+                adapter.notifyItemRemoved(position)
+                Toast.makeText(this, "Клиент ${member.fullName} удалён из базы Room", Toast.LENGTH_SHORT).show()
             }
         )
 
-        // O1 (Вертикальная) + N2 (2 элемента в строке):
+        // Сетка 2 колонки (O1 + N2)
         rvMembers.layoutManager = GridLayoutManager(this, 2, RecyclerView.VERTICAL, false)
-        // false первый элемент наверху, а не внизу
         rvMembers.adapter = adapter
 
-        // C1: Добавление нового элемента по нажатию на отдельную кнопку
+        // C1: Добавление записи в SQLite
         btnAddMember.setOnClickListener {
             showMemberDialog(memberToEdit = null, position = null)
         }
 
-        // Кнопка открытия окна управления хранилищами (S4, S5, S10)
+        // Информация о базе данных
+        btnStorage.text = "Инфо БД"
         btnStorage.setOnClickListener {
-            showStorageDialog()
+            showDatabaseInfoDialog()
         }
 
-        // навигация нижнего меню (Лаб 4)
+        // Навигация нижнего меню (Лаба 4)
         bottomNav.setOnItemSelectedListener { item ->
             when (item.itemId) {
                 R.id.nav_member -> true
@@ -116,20 +130,81 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // S4: Автоматическая работа с внутренним CSV
-
-    private fun loadDataFromInternalStorage() {
-        if (storageManager.hasInternalCsv()) {
-            val saved = storageManager.readMembersFromInternalCsv()
+    // Чтение (Read) из Room: загружаем данные со связью с тренерами
+    private fun loadMembersFromDatabase() {
+        val records = db.memberDao().getAllMembersWithTrainer()
+        if (records.isNotEmpty()) {
             memberList.clear()
-            memberList.addAll(saved)
+            memberList.addAll(records.map { it.toGymMember() })
         } else {
-            initInitialData()
-            storageManager.saveMembersToInternalCsv(memberList)
+
+            seedInitialDatabase()
         }
     }
 
-    // Диалог ввода для C1 (Добавление) и U2 (Редактирование)
+    // Первичное наполнение
+    private fun seedInitialDatabase() {
+        // 1. Создаём двух тренеров в таблице trainers
+        val trainer1Id = db.trainerDao().insert(
+            TrainerEntity(
+                name = "Алексеев",
+                specialization = "Бокс"
+            )
+        )
+        val trainer2Id = db.trainerDao().insert(
+            TrainerEntity(
+                name = "Измайлов",
+                specialization = "Кроссфит"
+            )
+        )
+
+        // 2. Создаём клиентов в таблице members со связью trainerId
+        val initial = listOf(
+            GymMemberEntity(
+                fullName = "Иванов Иван",
+                age = 25,
+                phone = "+79991234567",
+                durationMonths = 3,
+                category = "Стандарт",
+                discountPercent = 0,
+                totalPrice = 7500.0,
+                branch = "Центральный",
+                trainerId = trainer1Id
+            ),
+            GymMemberEntity(
+                fullName = "Смирнова Ольга",
+                age = 62,
+                phone = "+79991234567",
+                durationMonths = 12,
+                category = "Сеньор",
+                discountPercent = 20,
+                totalPrice = 24000.0,
+                branch = "Северный",
+                trainerId = trainer2Id
+            ),
+            GymMemberEntity(
+                fullName = "Петров Алексей",
+                age = 16,
+                phone = "+79991234567",
+                durationMonths = 1,
+                category = "Юниор",
+                discountPercent = 0,
+                totalPrice = 2500.0,
+                branch = "Южный",
+                trainerId = trainer1Id
+            )
+        )
+
+        for (m in initial) {
+            db.memberDao().insert(m)
+        }
+
+        val updated = db.memberDao().getAllMembersWithTrainer()
+        memberList.clear()
+        memberList.addAll(updated.map { it.toGymMember() })
+    }
+
+    // Диалог для добавления (C1) и редактирования (U2)
     private fun showMemberDialog(memberToEdit: GymMember?, position: Int?) {
         val dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_member, null)
         val etName = dialogView.findViewById<EditText>(R.id.etDialogName)
@@ -157,135 +232,92 @@ class MainActivity : AppCompatActivity() {
                 )
 
                 when (result) {
-                        is RegistrationResult.Success -> {
-                            if (isEditMode && position != null) {
-                                // U2: При редактировании сохраняем того же тренера и филиал, что уже были
-                                val updatedMember = result.member.copy(
-                                    trainer = memberToEdit.trainer,
-                                    branch = memberToEdit.branch
-                                )
-                                memberList[position] = updatedMember
-                                adapter.notifyItemChanged(position)
-                                Toast.makeText(this, "Данные обновлены", Toast.LENGTH_SHORT).show()
-                            }
+                    is RegistrationResult.Success -> {
+                        if (isEditMode && position != null) {
+                            // UPDATE в SQLite: обновляем запись по ID
+                            val entityToUpdate = GymMemberEntity(
+                                id = memberToEdit.id,
+                                fullName = result.member.fullName,
+                                age = result.member.age,
+                                phone = result.member.phone,
+                                durationMonths = result.member.durationMonths,
+                                category = result.member.category,
+                                discountPercent = result.member.discountPercent,
+                                totalPrice = result.member.totalPrice,
+                                branch = memberToEdit.branch,
+                                trainerId = memberToEdit.trainerId
+                            )
+                            db.memberDao().update(entityToUpdate)
 
-                            else {
-                                // C1: При добавлении НОВОГО клиента — прикрепляем текущего выбранного тренера и филиал!
-                                val newMember = result.member.copy(
-                                    trainer = assignedTrainer,
-                                    branch = selectedBranch
-                                )
-                                memberList.add(newMember)
-                                adapter.notifyItemInserted(memberList.size - 1)
-                                Toast.makeText(this, "Клиент добавлен (Тренер: $assignedTrainer)", Toast.LENGTH_SHORT).show()
-                            }
-                            // S4: Автоматически сохраняем изменения в members.csv
-                            storageManager.saveMembersToInternalCsv(memberList)
+                            // Обновляем список на экране
+                            val updatedItem = memberToEdit.copy(
+                                fullName = result.member.fullName,
+                                age = result.member.age,
+                                phone = result.member.phone,
+                                durationMonths = result.member.durationMonths,
+                                category = result.member.category,
+                                discountPercent = result.member.discountPercent,
+                                totalPrice = result.member.totalPrice
+                            )
+                            memberList[position] = updatedItem
+                            adapter.notifyItemChanged(position)
+                            Toast.makeText(this, "Запись обновлена в базе данных", Toast.LENGTH_SHORT).show()
+                        } else {
+                            // INSERT в SQLite: добавляем новую запись со связью на тренера
+                            val newEntity = GymMemberEntity(
+                                fullName = result.member.fullName,
+                                age = result.member.age,
+                                phone = result.member.phone,
+                                durationMonths = result.member.durationMonths,
+                                category = result.member.category,
+                                discountPercent = result.member.discountPercent,
+                                totalPrice = result.member.totalPrice,
+                                branch = selectedBranch,
+                                trainerId = currentTrainerId
+                            )
+                            val insertedId = db.memberDao().insert(newEntity)
+
+                            val newMember = result.member.copy(
+                                id = insertedId,
+                                trainer = assignedTrainerName,
+                                branch = selectedBranch,
+                                trainerId = currentTrainerId
+                            )
+                            memberList.add(newMember)
+                            adapter.notifyItemInserted(memberList.size - 1)
+                            Toast.makeText(this, "Клиент добавлен в базу Room (id: $insertedId)", Toast.LENGTH_SHORT).show()
                         }
-                        is RegistrationResult.Error -> {
-                            Toast.makeText(this, result.errorMessage, Toast.LENGTH_LONG).show()
-                        }
+                    }
+                    is RegistrationResult.Error -> {
+                        Toast.makeText(this, result.errorMessage, Toast.LENGTH_LONG).show()
+                    }
                 }
             }
             .setNegativeButton("Отмена", null)
             .show()
     }
 
-    // Меню управления хранилищами (S4, S5, S10)
-    private fun showStorageDialog() {
-        val options = arrayOf(
-            "S10: Создать бэкап (.bin во внутр.)",
-            "S10: Восстановить из бэкапа (.bin)",
-            "S10: Удалить файл бэкапа (.bin)",
-            "S5: Экспорт в общий CSV (Загрузки)",
-            "S5: Импорт из общего CSV",
-            "S5: Удалить общий CSV (Загрузки)",
-            "S4: Перезагрузить из внутреннего CSV",
-            "S4: Очистить внутренний CSV"
-        )
+    // Информация о таблицах базы данных SQLite
+    private fun showDatabaseInfoDialog() {
+        val trainersCount = db.trainerDao().getAllTrainers().size
+        val membersCount = db.memberDao().getAllMembersWithTrainer().size
 
         AlertDialog.Builder(this)
-            .setTitle("Управление хранилищами (Лаба 6)")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> { // S10: Создать бинарный бэкап
-                        val ok = storageManager.saveBinaryBackup(memberList)
-                        Toast.makeText(this, if (ok) "S10: Бэкап gym_backup.bin сохранён!" else "Ошибка бэкапа",Toast.LENGTH_SHORT).show()
-                    }
-                    1 -> { // S10: Восстановить из бинарного бэкапа
-                        val restored = storageManager.readBinaryBackup()
-                        if (restored != null) {
-                            memberList.clear()
-                            memberList.addAll(restored)
-                            adapter.notifyDataSetChanged()
-                            storageManager.saveMembersToInternalCsv(memberList) // синхронизируем S4
-                            Toast.makeText(this, "S10: Восстановлено ${restored.size} клиентов из .bin!", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(this, "S10: Файл бэкапа не найден!", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    2 -> { // S10: Удалить бинарный бэкап
-                        val ok = storageManager.deleteBinaryBackup()
-                        Toast.makeText(this, if (ok) "S10: Бэкап .bin удалён!" else "Файл уже отсутствует", Toast.LENGTH_SHORT).show()
-                    }
-                    3 -> { // S5: Экспорт в общий CSV
-                        val ok = storageManager.exportToSharedCsv(memberList)
-                        Toast.makeText(this, if (ok) "S5: Файл gym_shared_export.csv сохранён в Загрузки!" else "Ошибка экспорта",
-                            Toast.LENGTH_SHORT).show()
-                    }
-                    4 -> { // S5: Импорт из общего CSV
-                        val imported = storageManager.readFromSharedCsv()
-                        if (imported != null && imported.isNotEmpty()) {
-                            memberList.clear()
-                            memberList.addAll(imported)
-                            adapter.notifyDataSetChanged()
-                            storageManager.saveMembersToInternalCsv(memberList)
-                            Toast.makeText(this, "S5: Загружено ${imported.size} клиентов из общего CSV!", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(this, "S5: Общий CSV-файл не найден в Загрузках!", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    5 -> { // S5: Удалить общий CSV
-                        val ok = storageManager.deleteSharedCsv()
-                        Toast.makeText(this, if (ok) "S5: Общий CSV удалён из Загрузок!" else "Файл не найден", Toast.LENGTH_SHORT).show()
-                    }
-                    6 -> { // S4: Перезагрузить из внутреннего CSV
-                        val list = storageManager.readMembersFromInternalCsv()
-                        memberList.clear()
-                        memberList.addAll(list)
-                        adapter.notifyDataSetChanged()
-                        Toast.makeText(this, "S4: Перечитано ${list.size} записей из members.csv", Toast.LENGTH_SHORT).show()
-                    }
-                    7 -> { // S4: Очистить внутренний CSV
-                        memberList.clear()
-                        adapter.notifyDataSetChanged()
-                        storageManager.deleteInternalCsv()
-                        Toast.makeText(this, "S4: Внутренний members.csv удалён!", Toast.LENGTH_SHORT).show()
-                    }
-                }
+            .setTitle("Статус базы данных Room (M1)")
+            .setMessage("""
+                База данных: gym_room_database.db
+                Движок: SQLite
+                
+                Таблица 'trainers': $trainersCount записей
+                Таблица 'members': $membersCount записей
+            """.trimIndent())
+            .setPositiveButton("ОК", null)
+            .setNeutralButton("Очистить базу") { _, _ ->
+                db.memberDao().clearAll()
+                memberList.clear()
+                adapter.notifyDataSetChanged()
+                Toast.makeText(this, "База данных очищена", Toast.LENGTH_SHORT).show()
             }
-            .setNegativeButton("Закрыть", null)
             .show()
-    }
-
-    private fun initInitialData() {
-        val samples = listOf(
-            Triple("Иванов Иван", "25", "3"),
-            Triple("Смирнова Ольга", "62", "12"),
-            Triple("Петров Алексей", "16", "1"),
-            Triple("Кузнецов Денис", "34", "6"),
-            Triple("Бобов Борис", "21", "4"),
-            Triple("Фазанова Кристина", "32", "14"),
-            Triple("Дамасков Андрей", "19", "7"),
-            Triple("Колымко Данила", "21", "6"),
-            Triple("Цаль Виталий", "15", "1"),
-            Triple("Новиков Руслан", "22", "9")
-        )
-        for (s in samples) {
-            val res = registrationService.registerMember(s.first, s.second, "+79991234567", s.third)
-            if (res is RegistrationResult.Success) {
-                memberList.add(res.member.copy(trainer = "Алексеев (Бокс)", branch = "Центральный"))
-            }
-        }
     }
 }

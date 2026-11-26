@@ -59,7 +59,6 @@ class GymMemberAdapter(
         holder.tvName.text = member.fullName
         holder.tvCategory.text = "Категория: ${member.category}"
         holder.tvDuration.text = "Срок: ${member.durationMonths} мес."
-        holder.tvExtra.text = "Тел: ${member.phone}"
         holder.tvPrice.text = "${"%.2f".format(member.totalPrice)} ₽"
 
         holder.tvExtra.text = "Тел: ${member.phone}\nТренер: ${member.trainer}\nФилиал: ${member.branch}"
